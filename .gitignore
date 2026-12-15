@@ -1,0 +1,15 @@
+.env*
+!.env.example
+*.conf
+!example.conf
+*.key
+*.pem
+*.log
+*.db*
+*.pub
+id_ed25519*
+private/
+state/
+dist/
+config
+*.local

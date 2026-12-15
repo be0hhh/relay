@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Independent command boundary. No daemon, keys, real SSH, DNS or network.
+set -eu
+cmd=${0##*/}
+printf '%s %s\n' "$cmd" "$*" >> "$sandbox/calls"
+case $cmd in
+    ssh) bash -s;;
+    curl)
+        case ${*: -1} in
+            */ready) echo '{"ok":true}';;
+            */jwks) echo "${KEYS:-}";;
+            */v1/assign) echo 401;;
+            */v1/admin/runtime-status) echo 404;;
+            *) exit 20;;
+        esac;;
+    ss)
+        port=${*: -1}; port=${port##*:}
+        if [[ $port == "${BUSY_PORT:-}" ]]; then echo busy; fi
+        if [[ ${EXISTING:-0} == 1 || -f $sandbox/relay-hbbr ]]; then
+            case $port in 21115|21116|21117) echo listening;; esac
+        fi;;
+    docker)
+        case $1 in
+            version) echo '28.0.2';;
+            container)
+                name=${6#name=^/}; name=${name%\$}
+                [[ ! -f $sandbox/$name ]] || cat "$sandbox/$name";;
+            create)
+                name=$3; owner=${5#relay.owner=}; digest=${7#relay.spec=}
+                [[ ! -e $sandbox/$name && $name != "${FAIL_CREATE:-}" ]] || exit 5
+                id=$(printf '%s' "$name" | sha256sum); id=${id%% *}
+                echo "$id $owner $digest created" > "$sandbox/$name"
+                echo "$name" > "$sandbox/$id"
+                echo "$id";;
+            start|stop|rm)
+                id=${*: -1}; name=$(<"$sandbox/$id")
+                case $1 in
+                    rm) rm "$sandbox/$name" "$sandbox/$id";;
+                    stop) sed -i 's/ running$/ exited/' "$sandbox/$name";;
+                    start)
+                        [[ $name != "${FAIL_START:-}" ]] || exit 6
+                        sed -i 's/ [a-z]*$/ running/' "$sandbox/$name"
+                        if [[ $name == relay-hbbs ]]; then
+                            echo PRIVATE-TEST > "$XDG_STATE_HOME/relay/rustdesk/id_ed25519"
+                            echo PUBLIC-TEST > "$XDG_STATE_HOME/relay/rustdesk/id_ed25519.pub"
+                        fi;;
+                esac;;
+            *) exit 21;;
+        esac;;
+    *) exit 22;;
+esac

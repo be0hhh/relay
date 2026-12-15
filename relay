@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+umask 077
+export LC_ALL=C
+base=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+usage() {
+    cat <<'HELP'
+relay [--config FILE] [--ssh HOST] COMMAND
+  plan      print the proposed services without network access (default)
+  caddy     print the Orca HTTPS site for an existing reverse proxy
+  client    print public client settings (never login tokens or QR codes)
+  desktop -- CMD [ARG...]    launch local Orca with this relay, preserving login settings
+  up        install or start the selected services; never adopt other services
+  status    inspect managed services and existing RustDesk listeners
+  verify    probe local readiness and public Orca TLS/auth boundaries
+  down --yes   remove selected managed containers; keep all data and keys
+HOST is an SSH config alias or user@hostname with a trusted host key.
+HELP
+}
+fail() { printf 'relay: %s\n' "$*" >&2; exit 1; }
+config=${XDG_CONFIG_HOME:-$HOME/.config}/relay/config
+host='' action='' yes=no
+while (($#)); do
+    case $1 in
+        --config) (($# >= 2)) || fail 'missing file'; config=$2; shift;;
+        --ssh) (($# >= 2)) && [[ $2 =~ ^([a-zA-Z0-9_][a-zA-Z0-9_.-]*@)?[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || fail 'invalid SSH alias'; host=$2; shift;;
+        --yes) yes=yes;;
+        -h|--help|help) usage; exit 0;;
+        desktop) [[ -z $action && ${2:-} == -- && $# -ge 3 ]] || fail 'use desktop -- /path/to/Orca [args]'; action=desktop; shift 2; break;;
+        plan|client|caddy|up|status|verify|down) [[ -z $action ]] || fail 'choose one command'; action=$1;;
+        *) fail 'unknown option or command; use --help';;
+    esac
+    shift
+done
+action=${action:-plan}
+[[ $action != down || $yes == yes ]] || fail 'down requires --yes'
+[[ $yes == no || $action == down ]] || fail '--yes is only for down'
+# shellcheck source=lib/config.sh
+source "$base/lib/config.sh"
+read_config "$config"
+if [[ $action == desktop ]]; then
+    [[ -z $host && ${cfg[ORCA]} == managed ]] || fail 'desktop requires local mode and ORCA=managed'
+    export ORCA_RELAY_URL=${cfg[ORCA_ORIGIN]}
+    if [[ $1 == *.exe && -n ${WSL_INTEROP:-} ]]; then
+        export WSLENV="${WSLENV:+$WSLENV:}ORCA_RELAY_URL/w"
+    fi
+    exec -- "$@"
+fi
+modules=("$base/lib/runtime.sh" "$base/lib/rustdesk.sh" "$base/lib/orca.sh" "$base/lib/main.sh")
+case $action in plan|client|caddy) host='';; esac
+if [[ -n $host ]]; then
+    # Only validated settings and our code cross SSH; no sourcing of user files.
+    {
+        printf '%s\n' 'set -Eeuo pipefail' 'umask 077' 'export LC_ALL=C'
+        declare -f fail
+        declare -p cfg action
+        cat "${modules[@]}"
+        printf '\nmain </dev/null\n'
+    } | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 -- "$host" 'bash -s'
+else
+    for module in "${modules[@]}"; do source "$module"; done
+    main </dev/null
+fi
