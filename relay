@@ -13,7 +13,7 @@ relay [--config FILE] [--ssh HOST] COMMAND
   up        install or start the selected services; never adopt other services
   status    inspect managed services and existing RustDesk listeners
   verify    probe local readiness and public Orca TLS/auth boundaries
-  down --yes   remove selected managed containers; keep all data and keys
+  down --yes   remove owned containers or disable native Orca; keep data and keys
 HOST is an SSH config alias or user@hostname with a trusted host key.
 HELP
 }

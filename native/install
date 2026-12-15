@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Initial installation only. Refuse to replace an existing unit, secret or database.
+set -euo pipefail
+umask 077
+export LC_ALL=C
+base=$(cd "$(dirname -- "$0")/.." && pwd -P)
+fail() { printf 'relay: %s\n' "$*" >&2; exit 1; }
+[[ $EUID == 0 && $# == 3 && $2 =~ ^[a-f0-9]{64}$ ]] || fail 'usage as root: native/install BUNDLE EXPECTED_SHA256 PRIVATE_DIR'
+bundle=$(realpath "$1"); expected=$2; profile=$(realpath "$3")
+[[ $(sha256sum < "$bundle") == "$expected  -" ]] || fail 'invalid bundle checksum'
+action=up
+source "$base/lib/config.sh"
+read_config "$profile/config"
+source "$base/lib/runtime.sh"
+source "$base/lib/orca.sh"
+source "$base/lib/rustdesk.sh"
+[[ ${cfg[ORCA]} == managed && ${cfg[ORCA_RUNTIME]} == systemd ]] || fail 'use ORCA=managed and ORCA_RUNTIME=systemd'
+owner=$(<"$profile/owner-id"); host=$(<"$profile/owner-host")
+[[ $owner =~ ^[A-Za-z0-9_.:@\|-]{1,128}$ && $host =~ ^[a-zA-Z0-9_-]{16}$ ]] || fail 'invalid owner account or host identifier'
+exec 9>/run/relay-orca-install.lock
+flock -n 9 || fail 'another installation is running'
+for path in /opt/relay-orca /etc/relay-orca /etc/systemd/system/relay-orca.service /var/lib/relay-orca; do
+    [[ ! -e $path && ! -L $path ]] || fail "already present: $path"
+done
+if systemctl cat relay-orca.service &>/dev/null; then fail 'unit already installed'; fi
+if [[ ${cfg[RUSTDESK]} == observe ]]; then rustdesk_listening || fail 'existing RustDesk sockets not confirmed'; fi
+phases[orca]=absent
+free_ports orca "t:${cfg[ORCA_PORT]}"
+orca_jwks
+work=$(mktemp -d /opt/relay-orca.XXXXXXXX)
+trap 'rm -rf -- "$work"' EXIT
+tar --no-same-owner -xzf "$bundle" -C "$work"
+[[ $(<"$work/revision") == "$orca_revision" ]] || fail 'build revision does not match'
+grep -Fq 'server.listen(config.port, "127.0.0.1"' "$work/dist/index.js" || fail 'missing loopback policy'
+grep -Fq 'claims.relayHostId === process.env.RELAY_ALLOWED_HOST && claims.sub === process.env.RELAY_ALLOWED_USER' "$work/dist/authentication/relay-token-verifier.js" || fail 'missing account policy'
+chmod -R u=rwX,go=rX "$work"
+mv -T "$work" /opt/relay-orca
+trap - EXIT
+install -d -m700 /etc/relay-orca
+key=$(openssl rand -hex 32)
+cat > /etc/relay-orca/environment <<VARS
+NODE_ENV=production
+PORT=${cfg[ORCA_PORT]}
+ORCA_RELAY_ROLE=combined
+ORCA_RELAY_PUBLIC_URL=${cfg[ORCA_ORIGIN]}
+ORCA_RELAY_CELL_URL=${cfg[ORCA_ORIGIN]}
+ORCA_RELAY_AUTH_ISSUER=${cfg[ORCA_ISSUER]}
+ORCA_RELAY_JWKS_URL=${cfg[ORCA_JWKS]}
+ORCA_RELAY_ASSIGNMENT_SIGNING_KEY=$key
+ORCA_RELAY_ADMIN_AUDIENCE=${cfg[ORCA_ORIGIN]}
+ORCA_RELAY_DEPLOY_SERVICE_ACCOUNT=disabled@relay.invalid
+ORCA_RELAY_DATA_DIR=/var/lib/relay-orca
+RELAY_ALLOWED_USER=$owner
+RELAY_ALLOWED_HOST=$host
+VARS
+printf '%s\n' "$expected" > /etc/relay-orca/package.sha256
+install -m644 "$base/native/relay-orca.service" /etc/systemd/system/relay-orca.service
+systemd-analyze verify /etc/systemd/system/relay-orca.service
+systemctl daemon-reload
+systemctl start relay-orca.service
+trap 'systemctl stop relay-orca.service' EXIT
+wait_for 'Orca readiness' orca_ready
+systemctl enable relay-orca.service
+trap - EXIT
+echo 'Orca listening on loopback. Configure your existing TLS proxy, then run verify.'

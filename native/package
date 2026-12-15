@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Assemble a Linux x86_64 deployment bundle, without changing the source checkout.
+set -euo pipefail
+umask 077
+[[ $# == 2 ]] || { echo 'usage: native/package /path/to/orca output.tar.gz' >&2; exit 2; }
+checkout=$(realpath "$1"); output=$(realpath -m "$2")
+base=$(cd "$(dirname "$0")/.." && pwd -P)
+revision=$(sed -n 's/^orca_revision=//p' "$base/lib/orca.sh")
+[[ $revision =~ ^[0-9a-f]{40}$ && ! -e $output ]]
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cd "$work"
+git -C "$checkout" archive "$revision" cloud src/packages/process-host LICENSE | tar xf -
+cp LICENSE orca-LICENSE
+node_dist=node-v24.24.0-linux-x64
+curl -q -fsS --retry 2 --max-time 180 "https://nodejs.org/dist/v24.24.0/$node_dist.tar.xz" -o node.tar.xz
+echo 'e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17  node.tar.xz' | sha256sum --check
+tar xf node.tar.xz --strip-components=2 "$node_dist/bin/node"
+tar -xOf node.tar.xz "$node_dist/LICENSE" > node-LICENSE
+export PATH="$work:$PATH"
+cd cloud
+pnpm --filter '@orca-cloud/relay...' install --frozen-lockfile --ignore-scripts
+pnpm --filter '@orca-cloud/relay...' run build
+pnpm --filter @orca-cloud/relay deploy --prod --legacy --ignore-scripts ../release
+cd ../release
+cp ../{node,node-LICENSE,orca-LICENSE} .
+# Fail closed on upstream changes. Retain the upstream JWT, issuer, audience and host proof checks.
+file=dist/authentication/relay-token-verifier.js
+[[ $(grep -Fc 'return ClaimsSchema.parse(verified.payload);' "$file") == 1 ]]
+sed -i 's/return ClaimsSchema.parse(verified.payload);/const claims = ClaimsSchema.parse(verified.payload);\n            return claims.relayHostId === process.env.RELAY_ALLOWED_HOST \&\& claims.sub === process.env.RELAY_ALLOWED_USER ? claims : null;/' "$file"
+[[ $(grep -Fc 'server.listen(config.port, () =>' dist/index.js) == 1 ]]
+sed -i 's/server.listen(config.port, () =>/server.listen(config.port, "127.0.0.1", () =>/' dist/index.js
+./node --input-type=module -e "await import('./dist/relay-server.js')"
+[[ -z $(find node_modules -xtype l -print -quit) ]]
+printf '%s\n' "$revision" > revision
+tar --owner=0 --group=0 -czf "$output" node node-LICENSE orca-LICENSE revision dist package.json node_modules
+sha256sum "$output"

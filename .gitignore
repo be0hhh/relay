@@ -13,3 +13,9 @@ state/
 dist/
 config
 *.local
+owner-host
+owner-id
+assignment.env
+package.sha256
+*.tar.gz
+*.sqlite*

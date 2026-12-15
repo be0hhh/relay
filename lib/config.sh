@@ -1,7 +1,7 @@
 # This file parses data, not shell instructions.
 declare -A cfg=(
     [RUSTDESK]=observe [RUSTDESK_HOST]='' [RUSTDESK_IMAGE]=rustdesk/rustdesk-server:1.1.14
-    [ORCA]=off [ORCA_ORIGIN]='' [ORCA_ISSUER]='' [ORCA_JWKS]='' [ORCA_PORT]=16768
+    [ORCA]=off [ORCA_RUNTIME]=docker [ORCA_ORIGIN]='' [ORCA_ISSUER]='' [ORCA_JWKS]='' [ORCA_PORT]=16768
     [ORCA_TLS]=external [ORCA_IMAGE]='' [CADDY_IMAGE]=caddy:2.10.2-alpine
 )
 
@@ -58,6 +58,11 @@ read_config() {
             if [[ ${cfg[RUSTDESK]} != off && ${cfg[ORCA_PORT]} =~ ^2111[5-9]$ ]]; then fail 'Orca port conflicts with RustDesk'; fi;;
         off) ;;
         *) fail 'ORCA must be managed or off';;
+    esac
+    case ${cfg[ORCA_RUNTIME]} in
+        systemd) [[ ${cfg[ORCA]} == managed && ${cfg[ORCA_TLS]} == external && ${cfg[RUSTDESK]} != managed && -z ${cfg[ORCA_IMAGE]} ]] || fail "systemd requires Orca, external TLS, no Docker images and no managed RustDesk";;
+        docker) ;;
+        *) fail "ORCA_RUNTIME must be docker or systemd";;
     esac
     if [[ $action == up ]]; then
         if [[ ${cfg[RUSTDESK]} == managed ]]; then reject_example "${cfg[RUSTDESK_HOST]}"; fi

@@ -89,4 +89,24 @@ printf 'RUSTDESK=managed\nRUSTDESK_HOST=192.0.2.1\n' > "$conf"
 run plan >/dev/null
 printf 'RUSTDESK=managed\nRUSTDESK_HOST=192.0.2.256\n' > "$conf"
 reject plan
+cat > "$conf" <<'PROFILE'
+RUSTDESK=observe
+ORCA=managed
+ORCA_RUNTIME=systemd
+ORCA_ORIGIN=https://relay.project.test
+ORCA_ISSUER=https://auth.project.test
+ORCA_JWKS=https://auth.project.test/jwks
+PROFILE
+: > "$sandbox/calls"
+run --ssh box plan > "$sandbox/out"
+grep -q 'Orca systemd:' "$sandbox/out"
+run caddy > "$sandbox/out"
+grep -q '/v1/host/control' "$sandbox/out"
+if grep -q '/v1/admin/' "$sandbox/out"; then exit 1; fi
+sed -i 's/RUSTDESK=observe/RUSTDESK=managed\nRUSTDESK_HOST=rd.project.test/' "$conf"
+reject up
+sed -i 's/RUSTDESK=managed/RUSTDESK=observe/' "$conf"
+echo 'ORCA_TLS=managed' >> "$conf"
+reject up
+[[ ! -s $sandbox/calls ]]
 echo 'Offline CLI, transport, configuration, preflight, rollback and identity tests passed.'

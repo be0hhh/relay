@@ -6,12 +6,16 @@ plan() {
     esac
     if [[ ${cfg[ORCA]} == managed ]]; then
         printf 'Orca: %s -> 127.0.0.1:%s, combined, TLS=%s\n' "${cfg[ORCA_ORIGIN]}" "${cfg[ORCA_PORT]}" "${cfg[ORCA_TLS]}"
-        printf 'Orca image: %s; requires compatible issuer, JWKS and relay.use\n' "$orca_image"
+        if [[ ${cfg[ORCA_RUNTIME]} == systemd ]]; then
+            echo "Orca systemd: $orca_revision; restricted to a single account and host"
+        else
+            printf "Orca image: %s; requires compatible issuer, JWKS and relay.use\n" "$orca_image"
+        fi
         if [[ ${cfg[ORCA_TLS]} == managed ]]; then echo 'Caddy: dedicated TCP 80/443 required'; fi
     else
         echo 'Orca: not selected'
     fi
-    echo 'No edits to VPN, SSH, reverse proxy or host firewall config; Docker manages its own network rules.'
+    echo 'No edits to VPN, SSH, reverse proxy or host firewall config.'
 }
 
 client() {
@@ -53,6 +57,7 @@ main() {
         client) client; return;;
         caddy) [[ ${cfg[ORCA]} == managed ]] || fail 'enable ORCA first'; orca_caddy; return;;
     esac
+    if [[ ${cfg[ORCA_RUNTIME]} == systemd ]]; then native_service; return; fi
     if [[ ${cfg[RUSTDESK]} == managed ]]; then rustdesk_register; fi
     if [[ ${cfg[ORCA]} == managed ]]; then orca_register; fi
     if [[ $action != down ]]; then require ss; fi
@@ -109,4 +114,16 @@ main() {
     report
     client
     if [[ ${cfg[ORCA]} == managed ]]; then echo 'Next: verify HTTPS and pair a real phone; up alone does not prove access.'; fi
+}
+
+native_service() {
+    local unit=relay-orca.service file=/etc/relay-orca/environment
+    [[ $(systemctl show -p FragmentPath --value "$unit") == /etc/systemd/system/relay-orca.service && -f /etc/relay-orca/package.sha256 && -r $file ]] || fail 'native installation not found; run native/install as root first'
+    grep -Fxq "ORCA_RELAY_PUBLIC_URL=${cfg[ORCA_ORIGIN]}" "$file" && grep -Fxq "PORT=${cfg[ORCA_PORT]}" "$file" &&
+        grep -Fxq "ORCA_RELAY_AUTH_ISSUER=${cfg[ORCA_ISSUER]}" "$file" && grep -Fxq "ORCA_RELAY_JWKS_URL=${cfg[ORCA_JWKS]}" "$file" || fail 'profile does not match native service'
+    if [[ $action == down ]]; then systemctl disable --now "$unit"; return; fi
+    if [[ ${cfg[RUSTDESK]} == observe ]]; then rustdesk_listening || fail 'RustDesk sockets not confirmed'; fi
+    if [[ $action == up ]]; then systemctl enable --now "$unit"; wait_for 'native readiness' orca_ready; fi
+    systemctl is-active "$unit"
+    if [[ $action == verify ]]; then orca_verify; fi
 }

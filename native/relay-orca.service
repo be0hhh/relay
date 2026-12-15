@@ -1,0 +1,35 @@
+[Unit]
+Description=Personal Orca Mobile Relay
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=relay-orca
+StateDirectoryMode=0700
+UMask=0077
+EnvironmentFile=/etc/relay-orca/environment
+WorkingDirectory=/opt/relay-orca
+ExecStart=/opt/relay-orca/node --max-old-space-size=192 /opt/relay-orca/dist/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TasksMax=64
+MemoryMax=384M
+CPUQuota=60%
+
+[Install]
+WantedBy=multi-user.target
